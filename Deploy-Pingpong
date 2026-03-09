@@ -1,0 +1,345 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+
+const CANVAS_W = 800;
+const CANVAS_H = 500;
+const PADDLE_W = 12;
+const PADDLE_H = 80;
+const BALL_SIZE = 12;
+const PADDLE_SPEED = 5;
+const INITIAL_BALL_SPEED = 4;
+
+export default function PingPong() {
+  const canvasRef = useRef(null);
+  const stateRef = useRef({
+    ball: { x: CANVAS_W / 2, y: CANVAS_H / 2, vx: INITIAL_BALL_SPEED, vy: 2.5 },
+    p1: { y: CANVAS_H / 2 - PADDLE_H / 2 },
+    p2: { y: CANVAS_H / 2 - PADDLE_H / 2 },
+    score: { p1: 0, p2: 0 },
+    keys: {},
+    running: false,
+    trail: [],
+  });
+  const [score, setScore] = useState({ p1: 0, p2: 0 });
+  const [gameState, setGameState] = useState("idle"); // idle | playing | paused | over
+  const [winner, setWinner] = useState(null);
+  const animRef = useRef(null);
+
+  const resetBall = (dir = 1) => {
+    const s = stateRef.current;
+    s.ball = {
+      x: CANVAS_W / 2,
+      y: CANVAS_H / 2,
+      vx: INITIAL_BALL_SPEED * dir,
+      vy: (Math.random() * 3 + 1.5) * (Math.random() > 0.5 ? 1 : -1),
+    };
+    s.trail = [];
+  };
+
+  const draw = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const s = stateRef.current;
+
+    // Background
+    ctx.fillStyle = "#0a0a0f";
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+    // Grid lines
+    ctx.strokeStyle = "rgba(0,255,180,0.04)";
+    ctx.lineWidth = 1;
+    for (let x = 0; x < CANVAS_W; x += 40) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, CANVAS_H); ctx.stroke();
+    }
+    for (let y = 0; y < CANVAS_H; y += 40) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(CANVAS_W, y); ctx.stroke();
+    }
+
+    // Center line
+    ctx.setLineDash([10, 14]);
+    ctx.strokeStyle = "rgba(0,255,180,0.15)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(CANVAS_W / 2, 0);
+    ctx.lineTo(CANVAS_W / 2, CANVAS_H);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Ball trail
+    s.trail.forEach((t, i) => {
+      const alpha = (i / s.trail.length) * 0.4;
+      const size = (i / s.trail.length) * BALL_SIZE;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.shadowColor = "#00ffb4";
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = "#00ffb4";
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, size / 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // Ball
+    ctx.save();
+    ctx.shadowColor = "#00ffb4";
+    ctx.shadowBlur = 24;
+    ctx.fillStyle = "#00ffb4";
+    ctx.beginPath();
+    ctx.arc(s.ball.x, s.ball.y, BALL_SIZE / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Paddles
+    const drawPaddle = (x, y, color) => {
+      ctx.save();
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 20;
+      ctx.fillStyle = color;
+      const r = 6;
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + PADDLE_W - r, y);
+      ctx.quadraticCurveTo(x + PADDLE_W, y, x + PADDLE_W, y + r);
+      ctx.lineTo(x + PADDLE_W, y + PADDLE_H - r);
+      ctx.quadraticCurveTo(x + PADDLE_W, y + PADDLE_H, x + PADDLE_W - r, y + PADDLE_H);
+      ctx.lineTo(x + r, y + PADDLE_H);
+      ctx.quadraticCurveTo(x, y + PADDLE_H, x, y + PADDLE_H - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    drawPaddle(16, s.p1.y, "#ff4d7d");
+    drawPaddle(CANVAS_W - 16 - PADDLE_W, s.p2.y, "#4d9fff");
+  }, []);
+
+  const update = useCallback(() => {
+    const s = stateRef.current;
+    if (!s.running) return;
+    const { ball, p1, p2, keys } = s;
+
+    // Player controls
+    if (keys["w"] || keys["W"]) p1.y = Math.max(0, p1.y - PADDLE_SPEED);
+    if (keys["s"] || keys["S"]) p1.y = Math.min(CANVAS_H - PADDLE_H, p1.y + PADDLE_SPEED);
+    if (keys["ArrowUp"]) p2.y = Math.max(0, p2.y - PADDLE_SPEED);
+    if (keys["ArrowDown"]) p2.y = Math.min(CANVAS_H - PADDLE_H, p2.y + PADDLE_SPEED);
+
+    // Trail
+    s.trail.push({ x: ball.x, y: ball.y });
+    if (s.trail.length > 14) s.trail.shift();
+
+    // Ball movement
+    ball.x += ball.vx;
+    ball.y += ball.vy;
+
+    // Wall bounce (top/bottom)
+    if (ball.y - BALL_SIZE / 2 <= 0) { ball.y = BALL_SIZE / 2; ball.vy *= -1; }
+    if (ball.y + BALL_SIZE / 2 >= CANVAS_H) { ball.y = CANVAS_H - BALL_SIZE / 2; ball.vy *= -1; }
+
+    // Paddle collision P1
+    if (
+      ball.x - BALL_SIZE / 2 <= 16 + PADDLE_W &&
+      ball.x + BALL_SIZE / 2 >= 16 &&
+      ball.y >= p1.y && ball.y <= p1.y + PADDLE_H
+    ) {
+      ball.x = 16 + PADDLE_W + BALL_SIZE / 2;
+      const rel = (ball.y - (p1.y + PADDLE_H / 2)) / (PADDLE_H / 2);
+      ball.vx = Math.abs(ball.vx) * 1.05;
+      ball.vy = rel * 5;
+    }
+
+    // Paddle collision P2
+    const p2x = CANVAS_W - 16 - PADDLE_W;
+    if (
+      ball.x + BALL_SIZE / 2 >= p2x &&
+      ball.x - BALL_SIZE / 2 <= p2x + PADDLE_W &&
+      ball.y >= p2.y && ball.y <= p2.y + PADDLE_H
+    ) {
+      ball.x = p2x - BALL_SIZE / 2;
+      const rel = (ball.y - (p2.y + PADDLE_H / 2)) / (PADDLE_H / 2);
+      ball.vx = -Math.abs(ball.vx) * 1.05;
+      ball.vy = rel * 5;
+    }
+
+    // Cap speed
+    const speed = Math.sqrt(ball.vx ** 2 + ball.vy ** 2);
+    if (speed > 14) { ball.vx = (ball.vx / speed) * 14; ball.vy = (ball.vy / speed) * 14; }
+
+    // Scoring
+    if (ball.x < 0) {
+      s.score.p2 += 1;
+      setScore({ ...s.score });
+      if (s.score.p2 >= 7) { s.running = false; setWinner("Player 2"); setGameState("over"); return; }
+      resetBall(1);
+    }
+    if (ball.x > CANVAS_W) {
+      s.score.p1 += 1;
+      setScore({ ...s.score });
+      if (s.score.p1 >= 7) { s.running = false; setWinner("Player 1"); setGameState("over"); return; }
+      resetBall(-1);
+    }
+  }, []);
+
+  const loop = useCallback(() => {
+    update();
+    draw();
+    animRef.current = requestAnimationFrame(loop);
+  }, [update, draw]);
+
+  const startGame = () => {
+    const s = stateRef.current;
+    s.score = { p1: 0, p2: 0 };
+    s.p1 = { y: CANVAS_H / 2 - PADDLE_H / 2 };
+    s.p2 = { y: CANVAS_H / 2 - PADDLE_H / 2 };
+    s.running = true;
+    setScore({ p1: 0, p2: 0 });
+    setWinner(null);
+    setGameState("playing");
+    resetBall(1);
+  };
+
+  useEffect(() => {
+    animRef.current = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(animRef.current);
+  }, [loop]);
+
+  useEffect(() => {
+    const down = (e) => {
+      stateRef.current.keys[e.key] = true;
+      if (["ArrowUp", "ArrowDown", " "].includes(e.key)) e.preventDefault();
+    };
+    const up = (e) => { stateRef.current.keys[e.key] = false; };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => { window.removeEventListener("keydown", down); window.removeEventListener("keyup", up); };
+  }, []);
+
+  // Initial draw
+  useEffect(() => { draw(); }, [draw]);
+
+  return (
+    <div style={{
+      minHeight: "100vh",
+      background: "#05050a",
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "center",
+      justifyContent: "center",
+      fontFamily: "'Courier New', monospace",
+      padding: "20px",
+    }}>
+      {/* Title */}
+      <div style={{ marginBottom: 20, textAlign: "center" }}>
+        <h1 style={{
+          fontSize: 36,
+          fontWeight: 900,
+          letterSpacing: 12,
+          color: "#00ffb4",
+          textShadow: "0 0 30px #00ffb4, 0 0 60px #00ffb488",
+          margin: 0,
+          textTransform: "uppercase",
+        }}>PING PONG</h1>
+        <p style={{ color: "rgba(0,255,180,0.4)", fontSize: 11, letterSpacing: 4, margin: "6px 0 0" }}>FIRST TO 7 WINS</p>
+      </div>
+
+      {/* Scoreboard */}
+      <div style={{
+        display: "flex",
+        gap: 60,
+        marginBottom: 16,
+        alignItems: "center",
+      }}>
+        <div style={{ textAlign: "center" }}>
+          <div style={{ color: "#ff4d7d", fontSize: 11, letterSpacing: 4, marginBottom: 4 }}>PLAYER 1</div>
+          <div style={{ color: "#ff4d7d", fontSize: 56, fontWeight: 900, lineHeight: 1, textShadow: "0 0 20px #ff4d7d88" }}>{score.p1}</div>
+          <div style={{ color: "rgba(255,77,125,0.5)", fontSize: 10, letterSpacing: 2, marginTop: 4 }}>W / S</div>
+        </div>
+        <div style={{ color: "rgba(0,255,180,0.2)", fontSize: 32 }}>:</div>
+        <div style={{ textAlign: "center" }}>
+          <div style={{ color: "#4d9fff", fontSize: 11, letterSpacing: 4, marginBottom: 4 }}>PLAYER 2</div>
+          <div style={{ color: "#4d9fff", fontSize: 56, fontWeight: 900, lineHeight: 1, textShadow: "0 0 20px #4d9fff88" }}>{score.p2}</div>
+          <div style={{ color: "rgba(77,159,255,0.5)", fontSize: 10, letterSpacing: 2, marginTop: 4 }}>↑ / ↓</div>
+        </div>
+      </div>
+
+      {/* Canvas */}
+      <div style={{
+        position: "relative",
+        border: "1px solid rgba(0,255,180,0.2)",
+        boxShadow: "0 0 40px rgba(0,255,180,0.1), inset 0 0 40px rgba(0,0,0,0.5)",
+        borderRadius: 4,
+      }}>
+        <canvas
+          ref={canvasRef}
+          width={CANVAS_W}
+          height={CANVAS_H}
+          style={{ display: "block", maxWidth: "100%", borderRadius: 3 }}
+        />
+
+        {/* Overlay */}
+        {gameState !== "playing" && (
+          <div style={{
+            position: "absolute", inset: 0,
+            background: "rgba(5,5,10,0.85)",
+            display: "flex", flexDirection: "column",
+            alignItems: "center", justifyContent: "center",
+            borderRadius: 3,
+          }}>
+            {gameState === "over" && (
+              <>
+                <div style={{
+                  fontSize: 14, letterSpacing: 6, color: "#00ffb4",
+                  textShadow: "0 0 20px #00ffb4", marginBottom: 8,
+                }}>GAME OVER</div>
+                <div style={{
+                  fontSize: 32, fontWeight: 900, letterSpacing: 4,
+                  color: winner === "Player 1" ? "#ff4d7d" : "#4d9fff",
+                  textShadow: `0 0 30px ${winner === "Player 1" ? "#ff4d7d" : "#4d9fff"}`,
+                  marginBottom: 32,
+                }}>{winner?.toUpperCase()} WINS</div>
+              </>
+            )}
+            {gameState === "idle" && (
+              <div style={{
+                fontSize: 13, letterSpacing: 4, color: "rgba(0,255,180,0.6)",
+                marginBottom: 32, textAlign: "center", lineHeight: 2,
+              }}>
+                2-PLAYER LOCAL GAME<br />
+                <span style={{ color: "#ff4d7d" }}>P1: W/S keys</span>{"  "}·{"  "}
+                <span style={{ color: "#4d9fff" }}>P2: ↑/↓ Arrow keys</span>
+              </div>
+            )}
+            <button
+              onClick={startGame}
+              style={{
+                background: "transparent",
+                border: "1px solid #00ffb4",
+                color: "#00ffb4",
+                fontSize: 13,
+                letterSpacing: 6,
+                padding: "12px 40px",
+                cursor: "pointer",
+                textTransform: "uppercase",
+                boxShadow: "0 0 20px rgba(0,255,180,0.2)",
+                transition: "all 0.2s",
+              }}
+              onMouseEnter={e => {
+                e.target.style.background = "#00ffb4";
+                e.target.style.color = "#05050a";
+              }}
+              onMouseLeave={e => {
+                e.target.style.background = "transparent";
+                e.target.style.color = "#00ffb4";
+              }}
+            >
+              {gameState === "over" ? "PLAY AGAIN" : "START GAME"}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
